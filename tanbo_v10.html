@@ -99,6 +99,10 @@ html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFo
 
 /* ===== ヒント ===== */
 #hint{position:fixed;bottom:calc(env(safe-area-inset-bottom,0px)+72px);left:50%;transform:translateX(-50%);font-size:13px;font-weight:500;color:#fff;background:rgba(0,0,0,0.75);padding:8px 16px;border-radius:20px;pointer-events:none;z-index:999;white-space:nowrap;border:1px solid rgba(255,255,255,0.2)}
+#open-panel{display:none;position:fixed;left:10px;right:10px;bottom:100px;max-height:45vh;overflow:auto;background:#14241a;color:#eee;border:1px solid #2f4a37;border-radius:12px;padding:10px;z-index:1200}
+#open-panel .op-head{display:flex;justify-content:space-between;margin-bottom:6px}#open-panel .op-head span{padding:0 8px;cursor:pointer}
+#olist button{display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid #2f4a37;color:#eee;padding:11px 4px;font-size:15px}
+#trial-badge{position:fixed;top:104px;left:50%;transform:translateX(-50%);background:#f59e0b;color:#000;font-size:12px;padding:3px 10px;border-radius:10px;z-index:1100;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -117,11 +121,10 @@ html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFo
   <button class="menu-item" id="mi-add" onclick="setMode('add');closeMenu()">＋ 田んぼを追加</button>
   <div class="menu-divider"></div>
   <button class="menu-item green" id="mi-route" onclick="toggleRoute();closeMenu()">🗺 巡回ルート</button>
+  <button class="menu-item" onclick="toggleOpen();closeMenu()">💧 開閉の一覧</button>
   <button class="menu-item" onclick="resetView();closeMenu()">🔍 全体表示</button>
   <div class="menu-divider"></div>
   <button class="menu-item" onclick="exportCSV();closeMenu()">📊 CSV出力</button>
-  <div class="menu-divider"></div>
-  <button class="menu-item red" onclick="clearAll();closeMenu()">🗑 全削除</button>
 </div>
 
 <!-- 地図タイプ -->
@@ -142,6 +145,7 @@ html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFo
       <div class="pc-label"><span class="pc-emoji">🌊</span><span class="pc-label-txt">排水</span><span class="pc-state closed" id="h-state">閉</span></div>
       <label class="sw h"><input type="checkbox" id="h-sw" onchange="onSw('haisui',this.checked)"><div class="sw-track"><span class="sw-on">開</span><span class="sw-off">閉</span></div></label>
     </div>
+    <button class="pc-detail-btn" onclick="goGoogle()">🚗 Googleマップで行く</button>
     <button class="pc-detail-btn" onclick="openDetail()">📝 名前・メモ・巡回を編集</button>
   </div>
 </div>
@@ -171,6 +175,8 @@ html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFo
   <div id="rlist"><div style="font-size:12px;color:#555">まだ未追加</div></div>
   <div style="font-size:11px;color:#555;margin-top:6px">ピン→詳細→追加で登録</div>
 </div>
+
+<div id="open-panel"><div class="op-head"><b><button id="op-open" onclick="setList('open')">開いている</button> <button id="op-close" onclick="setList('close')">閉じている</button></b><span onclick="toggleOpen()">✕</span></div><div id="olist"></div></div>
 
 <!-- 下部バー：GPS・住所・同期・カウント -->
 <div id="bottom-bar">
@@ -237,18 +243,16 @@ onValue(fieldsRef,function(snapshot){
   Object.keys(markers).forEach(function(id){map.removeLayer(markers[id]);});
   markers={};fields=[];
   if(data){Object.keys(data).forEach(function(id){
-    var f=data[id];fields.push(f);
-    var m=L.marker([f.lat,f.lng],{icon:mkIcon(f,null)}).addTo(map);
-    (function(fid){m.on('click',function(e){L.DomEvent.stopPropagation(e);selField(fid);});})(id);
-    markers[id]=m;
+    var f=data[id];fields.push(f);addMarker(f);
   });}
-  refAll();cntUp();
+  refAll();cntUp();updOpen();
   if(selId){var f=fields.find(function(x){return x.id===selId;});if(f){document.getElementById('pc-title').textContent=f.name||'田んぼ';document.getElementById('y-sw').checked=f.yousui==='open';document.getElementById('h-sw').checked=f.haisui==='open';updState('yousui',f.yousui==='open');updState('haisui',f.haisui==='open');}}
   document.getElementById('sync-status').textContent='● 同期中';document.getElementById('sync-status').className='';
 },function(){document.getElementById('sync-status').textContent='✕';document.getElementById('sync-status').className='disconnected';});
 
 function saveField(f){set(ref(db,'fields/'+f.id),f);}
 function deleteField(id){remove(ref(db,'fields/'+id));}
+function addMarker(f){var m=L.marker([f.lat,f.lng],{icon:mkIcon(f,null)}).addTo(map);m.on('click',function(e){L.DomEvent.stopPropagation(e);selField(f.id);});markers[f.id]=m;}
 
 window.toggleMenu=function(){menuOpen=!menuOpen;document.getElementById('menu-dropdown').style.display=menuOpen?'block':'none';};
 window.closeMenu=function(){menuOpen=false;document.getElementById('menu-dropdown').style.display='none';};
@@ -280,6 +284,17 @@ window.setTile=function(t){
   tileLayer=L.tileLayer(TILES[t].url,{attribution:TILES[t].attr,maxZoom:20}).addTo(map);
   document.getElementById('mt-sat').className='mt-btn'+(t==='sat'?' active':'');
   document.getElementById('mt-std').className='mt-btn'+(t==='std'?' active':'');
+};
+
+window.useGoogle=function(){
+  var G={sat:'hybrid',std:'roadmap'};
+  window.setTile=function(t){
+    if(tileLayer) map.removeLayer(tileLayer);
+    tileLayer=L.gridLayer.googleMutant({type:G[t],maxZoom:21}).addTo(map);
+    document.getElementById('mt-sat').className='mt-btn'+(t==='sat'?' active':'');
+    document.getElementById('mt-std').className='mt-btn'+(t==='std'?' active':'');
+  };
+  window.setTile(document.getElementById('mt-std').className.indexOf('active')>=0?'std':'sat');
 };
 
 function mkColor(f){var y=f.yousui==='open',h=f.haisui==='open';if(y&&h) return '#a78bfa';if(y) return '#4ab3f4';if(h) return '#f59e0b';return '#888';}
@@ -459,16 +474,48 @@ window.exportCSV=function(){
   document.body.appendChild(a);a.click();document.body.removeChild(a);
 };
 
-window.clearAll=function(){
-  if(!fields.length) return;
-  if(!confirm('全ての田んぼを削除しますか？')) return;
-  fields.forEach(function(f){deleteField(f.id);});
-  routeOrder=[];selId=null;closeCard();
-  if(routeLine){map.removeLayer(routeLine);routeLine=null;}
-  updRPanel();
+window.goGoogle=function(){
+  var f=fields.find(function(x){return x.id===selId;});if(!f) return;
+  window.open('https://www.google.com/maps/dir/?api=1&destination='+f.lat+','+f.lng+'&travelmode=driving','_blank');
 };
-
+window.toggleOpen=function(){var p=document.getElementById('open-panel');p.style.display=p.style.display==='block'?'none':'block';updOpen();};
+var listMode='open';
+window.setList=function(m){listMode=m;updOpen();};
+function updOpen(){
+  var box=document.getElementById('olist');if(!box) return;box.textContent='';
+  var cl=listMode==='close';
+  document.getElementById('op-open').style.opacity=cl?'.45':'1';document.getElementById('op-close').style.opacity=cl?'1':'.45';
+  var l=fields.filter(function(f){return (f.yousui==='open'||f.haisui==='open')!==cl;});
+  if(!l.length){box.textContent=cl?'閉じている田んぼはありません':'開いている田んぼはありません';return;}
+  l.forEach(function(f){
+    var b=document.createElement('button');
+    b.textContent=(f.name||'田んぼ')+'　'+(f.yousui==='open'?'💧用水 開 ':'')+(f.haisui==='open'?'🌊排水 開':'')+(cl?'用水・排水とも閉':'');
+    b.onclick=function(){document.getElementById('open-panel').style.display='none';map.setView([f.lat,f.lng],17);selField(f.id);};
+    box.appendChild(b);
+  });
+  var h=document.createElement('div');h.textContent='全部で '+l.length+'枚';box.prepend(h);
+}
 function now(){return new Date().toLocaleString('ja-JP');}
+</script>
+<script>
+// 地図の鍵（水田アプリのアドレスからだけ使える制限つき）
+(function(){
+  var KEY='AIzaSyD3kICviltn-ee9iZUOqyv0ieT0WsLLSiQ';
+  function load(src,ok,sri){
+    var s=document.createElement('script');s.src=src;
+    if(sri){s.integrity=sri;s.crossOrigin='anonymous';}
+    s.onload=ok;document.body.appendChild(s);
+  }
+  // 鍵が使えないときは、読み直して前の地図を出す
+  window.gm_authFailure=function(){sessionStorage.setItem('nogm','1');location.reload();};
+  window.gmReady=function(){
+    load('https://unpkg.com/leaflet.gridlayer.googlemutant@0.16.0/dist/Leaflet.GoogleMutant.js',function(){window.useGoogle();},
+      'sha384-NVeApJLhFaaKalRqZ2xBNeRECGMKMkF5VMTDJtXWk2g0Tq+5Jo1N7CZjhL3gQSFW');
+  };
+  window.addEventListener('load',function(){
+    if(!sessionStorage.getItem('nogm')) load('https://maps.googleapis.com/maps/api/js?key='+KEY+'&callback=gmReady&language=ja&region=JP');
+  });
+})();
 </script>
 </body>
 </html>
